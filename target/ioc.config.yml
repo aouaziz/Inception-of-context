@@ -1,0 +1,6 @@
+app:
+  name: notes-demo
+  storage_path: notes.json
+
+index:
+  validate_command: "python -m py_compile {files}"

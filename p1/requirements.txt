@@ -1,0 +1,10 @@
+# Part 1 dependencies. Install inside the container with:
+#   pip install -r requirements.txt
+#
+# The database and its vector search.
+chromadb>=1.0
+#
+# Optional: only for the default embedding backend. The ONNX backend
+# (IOC_EMBED_BACKEND=onnx) uses the copy that comes with ChromaDB and does not
+# need PyTorch, so a small container can skip this line.
+sentence-transformers>=3.0

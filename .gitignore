@@ -1,0 +1,13 @@
+# The index itself. Rows, manifest and the downloaded model never go to git.
+data/
+*.onnx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local settings
+.env
