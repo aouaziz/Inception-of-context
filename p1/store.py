@@ -57,7 +57,7 @@ def _metadata(chunk: Chunk) -> dict:
         "kind": chunk.kind,
         "start_line": int(chunk.start_line),
         "end_line": int(chunk.end_line),
-        "hash":chunk.hash
+        "hash": chunk.hash,
     }
 
 

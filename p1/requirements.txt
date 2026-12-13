@@ -12,7 +12,10 @@ uvicorn>=0.30
 # observer for network mounts is included in the same package).
 watchdog>=4.0
 #
-# Optional: only for the default embedding backend. The ONNX backend
-# (IOC_EMBED_BACKEND=onnx) uses the copy that comes with ChromaDB and does not
-# need PyTorch, so a small container can skip this line.
-sentence-transformers>=3.0
+# The ONNX backend (IOC_EMBED_BACKEND=onnx) uses the copy that comes with
+# ChromaDB and does NOT need PyTorch, so it is not listed here: installing it
+# would pull PyTorch (about 2 GB) and defeat the small image. The Docker image
+# and every local target use onnx.
+#
+# Only if you want the "st" backend (IOC_EMBED_BACKEND=st), install it by hand:
+#   pip install "sentence-transformers>=3.0"

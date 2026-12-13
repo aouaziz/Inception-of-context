@@ -29,7 +29,7 @@ help:  ## show this list
 
 # -- Docker ---------------------------------------------------------------
 
-build:  ## build the image (one time, about 300 MB)
+build:  ## build the image (one time, about 800 MB)
 	$(COMPOSE) build
 
 up:  ## start the combined server + watcher + Overview page at http://localhost:8000

@@ -40,8 +40,10 @@ By the end you have:
 ```
 repo/
   p1/
-    index.py          entry point: index once, or watch
-    (modules you split out: scan, chunk, store, watch, server)
+    index.py          entry point: index once (incremental)
+    watch.py          standalone watcher (optional; serve.py also watches)
+    serve.py          FastAPI server + watcher in one process
+    (other modules you split out: scan, chunk, embed, store, search)
   p2/
   p3/
   target/             the demo app (small!)
@@ -302,6 +304,40 @@ Check:
 - [ ] A broken or binary file in the target does not crash the indexer.
 
 ---
+
+## 11b. Implementation as built (this repository)
+
+The spec above is the goal; this is how the current code meets it, so the docs,
+the Makefile and the code agree.
+
+| Concern | As built |
+|---|---|
+| Entry point | `p1/index.py <target> --data-dir <dir>` (incremental, chunk-level) |
+| Chunk identity | id = `relpath::qualname` (no line numbers); `hash` = sha256 of the chunk body only |
+| Incremental update | per file, diff stored hashes vs new chunks: embed **new + changed**, delete **removed**, `update_metadata` for **unchanged** (line numbers move without re-embedding) |
+| Watcher | `p1/watch.py` (standalone) and inside `p1/serve.py`; `watchdog` Observer, `PollingObserver` fallback, 0.4 s debounce, move handling (`on_moved` -> dest path) |
+| Polling switch | `IOC_WATCH_MODE=auto` (OS events) or `IOC_WATCH_MODE=polling` |
+| Reconcile | startup reconcile + periodic loop every `IOC_RECONCILE_SEC` (default 45 s), reusing the same index path |
+| Server (one process, one Chroma client) | `p1/serve.py`, FastAPI: `/`, `/status`, `/files`, `/events` (SSE) |
+| Overview data | `/status` and `/files` read counts straight from the collection |
+| Docker | `page` (server + watcher), `index` (one-shot), `search` (one-shot); `./target` mounted at `/repo:ro`; index in the named volume `chroma_data` at `/data` |
+| Makefile | `make build up down index rebuild search logs shell clean` + `local-index local-search local-serve` |
+| Exclusion | the data dir is passed as `exclude_paths`, so Chroma writes never trigger the watcher |
+
+Verified end-to-end in Docker: `make index` -> 8 files, 42 chunks; editing
+`target/main.py` raised the feed (`modified`) and the chunk count, restoring it
+brought the count back; `/events` replayed recent events then streamed live;
+`make search` returned ranked `path:line` hits.
+
+Run the peer checks with:
+
+```sh
+make build && make index && make up
+curl -s localhost:8000/status
+make search Q="where is the retry logic?"
+IOC_WATCH_MODE=polling make up   # polling fallback demo
+make down
+```
 
 ## 12. Defense rehearsal (what a peer may ask you to do)
 

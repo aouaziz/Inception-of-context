@@ -96,7 +96,7 @@ The subject's screenshots use a "notes" app: `README.md`, `ioc.config.yml`, `mai
 
 **Goal:** a vector database that mirrors the target project and stays in sync with the disk.
 
-The indexer walks a target directory, splits each source file into logical blocks, embeds them, and persists everything. Reference layout: a `p1/index.py` script that takes the target path as an argument and produces a persisted ChromaDB collection. The same indexer ships a **watch mode** that reacts to filesystem events.
+The indexer walks a target directory, splits each source file into logical blocks, embeds them, and persists everything. Reference layout: a `p1/index.py` script that takes the target path as an argument and produces a persisted ChromaDB collection, plus a watcher that reacts to filesystem events. In this repository the indexer (`p1/index.py`) stays a one-shot command, the watcher lives in `p1/watch.py` (standalone) and in `p1/serve.py` (combined), and the FastAPI server runs the watcher in the **same process** so both share one Chroma client. Part 1 exposes `/`, `/status`, `/files` and `/events` (SSE).
 
 Hard constraints:
 

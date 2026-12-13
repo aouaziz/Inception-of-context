@@ -1,0 +1,15 @@
+# Keep the build context small and the image clean.
+.git
+.gitignore
+data
+target
+p1/__pycache__
+**/__pycache__
+*.py[cod]
+.venv
+venv
+.pytest_cache
+readme.md
+README.md
+part1.md
+ioc-overview.md
