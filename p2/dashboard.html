@@ -6,12 +6,13 @@
 <title>IoC Dashboard</title>
 <!--
   Part 2, Step 6: the dashboard. One static file, no framework, no CDN (the
-  project must work offline). Four tabs, each one only calls the JSON routes:
+  project must work offline). Five tabs, each one only calls the JSON routes:
 
     Overview          /status /llm /files /events   (the Part 1 page, as a tab)
     Ask & Retrieve    POST /context, POST /ask
     ChromaDB Explorer GET /chunks?offset=&limit=
     Files             GET /files, GET /file?path=   (chunk boundaries in the gutter)
+    Patch Loop        POST /patch                   (Part 3: attempts log + final patch)
 -->
 <style>
 :root {
@@ -82,6 +83,14 @@ a { color: var(--accent); cursor: pointer; }
 .code td.gut.start { border-top: 1px solid var(--muted); font-weight: 600; color: var(--text); }
 .code tr.hl td { background: var(--accent-soft); }
 .err { color: var(--bad); }
+.badge.kept { color: var(--ok); } .badge.rolled_back { color: var(--bad); }
+.attempt { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 10px; }
+.attempt h4 { margin: 0 0 6px; font-size: 14px; }
+.attempt ul { margin: 4px 0; padding-left: 20px; }
+.ok { color: var(--ok); } .warn { color: var(--warn); }
+pre.out { margin: 6px 0 0; padding: 8px; background: var(--code-bg); border: 1px solid var(--line);
+          border-radius: 6px; overflow: auto; max-height: 260px; }
+#final-json { max-height: 520px; }
 </style>
 </head>
 <body>
@@ -93,6 +102,7 @@ a { color: var(--accent); cursor: pointer; }
     <button data-tab="ask">Ask &amp; Retrieve</button>
     <button data-tab="explorer">ChromaDB Explorer</button>
     <button data-tab="files">Files</button>
+    <button data-tab="patch">Patch Loop</button>
   </nav>
 </header>
 
@@ -163,6 +173,28 @@ a { color: var(--accent); cursor: pointer; }
       </div>
     </div>
   </section>
+
+  <!-- Patch Loop (Part 3) -->
+  <section id="patch">
+    <div class="panel">
+      <textarea id="intent" placeholder="What to change, e.g. add a function word_count(text) to notes/service.py"></textarea>
+      <div class="row">
+        <label class="small muted">k <select id="pk"></select></label>
+        <label class="small muted">max attempts <select id="pn"></select></label>
+        <button class="btn" id="btn-patch">Run loop</button>
+        <span id="patch-status" class="small muted"></span>
+      </div>
+    </div>
+    <div class="panel" id="attempts-panel" hidden>
+      <div class="row" style="margin-top:0"><strong>Attempts</strong><span id="patch-meta"></span></div>
+      <div id="patch-files" class="small muted"></div>
+      <div id="attempts"></div>
+    </div>
+    <div class="panel" id="final-panel" hidden>
+      <strong>Final patch (JSON)</strong> <span id="final-note" class="small muted"></span>
+      <pre id="final-json" class="out mono"></pre>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -196,7 +228,10 @@ $("tabs").addEventListener("click", (e) => { if (e.target.dataset.tab) showTab(e
 async function refreshOverview() {
   try {
     const [s, l, files] = await Promise.all([getJSON("/status"), getJSON("/llm"), getJSON("/files")]);
-    const llm = l.reachable ? (l.model_pulled ? `${l.model} ready` : `${l.model} not pulled (make model)`) : "ollama not reachable";
+    const llm = l.reachable
+      ? [[l.model, l.model_pulled], [l.coder_model, l.coder_model_pulled]]
+          .map(([name, pulled]) => pulled ? `${name} ready` : `${name} not pulled (make model)`).join(", ")
+      : "ollama not reachable";
     $("meta").textContent = `${s.chunks} chunks · ${s.files} files · target ${s.target_path} · embed ${s.embed_model} · llm ${llm} · watch ${s.watch_mode}`;
     $("ov-files").innerHTML = files.map((f) =>
       `<tr class="click" data-path="${esc(f.path)}"><td><code>${esc(f.path)}</code></td><td>${f.chunks}</td></tr>`).join("");
@@ -350,7 +385,7 @@ async function openFile(path, line, quiet) {
     let gut = `<td class="gut"></td>`;
     if (i !== undefined) {
       const c = f.chunks[i], start = c.start_line === n;
-      gut = `<td class="gut ${i % 2 ? "b" : "a"}${start ? " start" : ""}" title="${esc(c.id)} · ${esc(c.kind)} · lines ${c.start_line}-${c.end_line}">${start ? esc(c.name) : ""}</td>`;
+      gut = `<td class="gut ${i % 2 ? "b" : "a"}${start ? " start" : ""}" title="${esc(c.id)} · ${esc(c.kind)} · lines ${c.start_line}-${c.end_line}">${start ? "▶ " + esc(c.name) : ""}</td>`;
     }
     return `<tr id="L${n}"${line && n === line ? ' class="hl"' : ""}><td class="num mono">${n}</td>${gut}<td class="mono">${esc(text)}</td></tr>`;
   }).join("");
@@ -361,9 +396,81 @@ async function openFile(path, line, quiet) {
   if (line) document.getElementById("L" + line)?.scrollIntoView({ block: "center" });
 }
 
+// ---------- Patch Loop (Part 3) ----------
+for (let k = 1; k <= 10; k++) $("pk").add(new Option(k, k, k === 5, k === 5));
+for (let n = 1; n <= 5; n++) $("pn").add(new Option(n, n, n === 3, n === 3));
+
+async function runPatch() {
+  const intent = $("intent").value.trim();
+  if (!intent) return;
+  $("btn-patch").disabled = true;
+  const started = Date.now();
+  const tick = () => { $("patch-status").textContent = `Running the loop with the local coder model... ${Math.round((Date.now() - started) / 1000)} s`; };
+  tick();
+  const timer = setInterval(tick, 1000);
+  try {
+    const r = await getJSON("/patch", { intent, k: Number($("pk").value), max_attempts: Number($("pn").value) });
+    showPatch(r);
+    $("patch-status").textContent = "";
+    if (r.status === "kept") {        // the files and the index changed
+      refreshOverview();
+      explorer.loaded = false;
+      if (currentFile) openFile(currentFile, null, true);
+    }
+  } catch (err) {
+    $("patch-status").innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  } finally {
+    clearInterval(timer);
+    $("btn-patch").disabled = false;
+  }
+}
+$("btn-patch").onclick = runPatch;
+$("intent").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) runPatch(); });
+
+function showAttempt(a) {
+  const parts = [`<h4>Attempt ${a.number} <span class="small muted">· generated in ${a.generation.seconds} s</span></h4>`];
+  if (a.patch) {
+    parts.push(`<div>Patch: ${esc(a.patch.summary)}</div><ul class="mono small">` +
+      a.patch.files.map((f) => `<li>${esc(f.op)} <a data-path="${esc(f.path)}">${esc(f.path)}</a></li>`).join("") + "</ul>");
+  }
+  if (a.sanity) {
+    parts.push(a.sanity.ok ? `<div class="ok">Sanity checks: passed</div>`
+      : `<div class="err">Sanity checks: refused</div><ul class="small">` + a.sanity.refusals.map((x) => `<li>${esc(x)}</li>`).join("") + "</ul>");
+  } else if (a.raw !== undefined) {
+    parts.push(`<div class="err">${esc(a.error)}</div><pre class="out mono">${esc(a.raw)}</pre>`);
+  }
+  if (a.apply) {
+    parts.push(`<div>Applied atomically: ${a.apply.files.map((p) => `<code>${esc(p)}</code>`).join(", ")}` +
+      (a.apply.restored ? ` <span class="warn">→ restored</span>` : "") + "</div>");
+  }
+  if (a.validation) {
+    const v = a.validation;
+    parts.push(`<div class="${v.ok ? "ok" : "err"}">Validation ${v.ok ? "passed" : "failed"} <span class="small muted">(exit ${v.returncode}, ${v.seconds} s)</span></div>` +
+      `<pre class="out mono">${esc(v.output)}</pre>`);
+  }
+  return `<div class="attempt">${parts.join("")}</div>`;
+}
+
+function showPatch(r) {
+  $("patch-meta").innerHTML = `<span class="badge ${esc(r.status)}">${esc(r.status)}</span> ` +
+    `<span class="small muted">${esc(r.model)} · ${r.attempts.length} of ${r.max_attempts} attempts · ${r.seconds} s</span>`;
+  const reindex = r.reindex ? ` · re-indexed ${r.reindex.indexed} file(s), ${r.reindex.chunks_written} chunk(s) embedded` : "";
+  $("patch-files").innerHTML = `Files shown to the model: ${r.files_shown.map((p) => `<code>${esc(p)}</code>`).join(", ") || "none"}${reindex}`;
+  $("attempts").innerHTML = r.attempts.map(showAttempt).join("");
+  $("attempts-panel").hidden = false;
+  $("final-note").textContent = !r.final_patch ? "" : r.status === "kept"
+    ? "· applied, validated, kept" : "· NOT applied: every file is back as it was before the loop";
+  $("final-json").textContent = r.final_patch ? JSON.stringify(r.final_patch, null, 2) : "No valid patch was produced.";
+  $("final-panel").hidden = false;
+}
+$("attempts").addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-path]");
+  if (a) { e.preventDefault(); openFile(a.dataset.path); }
+});
+
 // ---------- start ----------
 refreshOverview();
-const TABS = ["overview", "ask", "explorer", "files"];
+const TABS = ["overview", "ask", "explorer", "files", "patch"];
 const start = location.hash.slice(1);
 showTab(TABS.includes(start) ? start : "overview");
 </script>

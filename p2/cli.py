@@ -30,7 +30,7 @@ def post(path: str, payload: dict) -> dict:
     except urllib.error.HTTPError as exc:
         sys.exit(f"error {exc.code}: {exc.read().decode(errors='replace')}")
     except urllib.error.URLError as exc:
-        sys.exit(f"cannot reach the server at {SERVER} ({exc.reason}). Start it with: make up-p2")
+        sys.exit(f"cannot reach the server at {SERVER} ({exc.reason}). Start it with: make up")
 
 
 def print_sources(rows: list[dict]) -> None:

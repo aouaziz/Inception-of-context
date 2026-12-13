@@ -1,0 +1,5 @@
+# Part 3 dependencies, on top of p1/ and p2/requirements.txt.
+#
+# Reads target/ioc.config.yml (the validation command). chromadb already
+# brings PyYAML, but Part 3 imports it directly, so it is listed here.
+PyYAML>=6.0

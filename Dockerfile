@@ -1,5 +1,5 @@
-# The Inception-of-Context image: Part 1 (indexer, search, watcher, Overview)
-# and Part 2 (Architect API, dashboard). The LLM is NOT in here: it runs in the
+# The Inception-of-Context image: Part 1 (indexer, search, watcher, Overview),
+# Part 2 (Architect API, dashboard) and Part 3 (patch loop). The LLM is NOT in here: it runs in the
 # official ollama image (see docker-compose.yml).
 #
 # Two stages:
@@ -19,7 +19,7 @@
 #     distributed (cluster) mode imports it. PersistentClient never does.
 #
 # Build:  make build      (or: docker compose build)
-# Run:    make up         (Part 1)   /   make up-p2   (Part 2)
+# Run:    make up         (everything)   /   make up-p1   (Part 1 alone)
 
 # -- stage 1: build -----------------------------------------------------------
 FROM python:3.12-slim AS build
@@ -31,13 +31,15 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
 RUN python -m venv /venv
 
 # chromadb (brings onnxruntime and numpy), fastapi, uvicorn, watchdog (Part 1)
-# and rank_bm25 (Part 2). The cache mount keeps downloaded wheels between
+# rank_bm25 (Part 2) and PyYAML (Part 3). The cache mount keeps downloaded wheels between
 # builds, outside the image: a changed requirements file does not download
 # everything again.
 COPY p1/requirements.txt /tmp/p1-requirements.txt
 COPY p2/requirements.txt /tmp/p2-requirements.txt
+COPY p3/requirements.txt /tmp/p3-requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install -r /tmp/p1-requirements.txt -r /tmp/p2-requirements.txt \
+                -r /tmp/p3-requirements.txt \
  && pip uninstall -y kubernetes pip
 
 # Download the model once, now, at build time. After this the container needs
@@ -62,9 +64,18 @@ ENV PYTHONUNBUFFERED=1 \
     HOME=/home/ioc \
     PATH=/venv/bin:$PATH
 
-# Run as a normal user. A container that writes files does not need to be root.
-# /data holds the Chroma folder and the manifest; /repo is the code to index.
-RUN useradd --create-home --home-dir /home/ioc ioc \
+# The user `ioc` runs the server. /data holds the Chroma folder and the
+# manifest; /repo is the code to index (and, in Part 3, to patch).
+# UID/GID come from the Makefile so that files written in ./target belong to
+# you on the host:
+#   normal Docker:   your own id (id -u / id -g), a normal unprivileged user
+#   rootless Docker: 0, because there container root IS your host user (no
+#                    extra power on the host); every other id is a stranger
+# -o allows an id that already exists in the image (0, or gid 20 on macOS).
+ARG UID=1000
+ARG GID=1000
+RUN groupadd -o -g "$GID" ioc \
+ && useradd -o -m -d /home/ioc -u "$UID" -g "$GID" ioc \
  && mkdir -p /data /repo \
  && chown ioc:ioc /data /repo
 
@@ -77,11 +88,12 @@ COPY --from=build --chown=ioc:ioc /root/.cache/chroma /home/ioc/.cache/chroma
 WORKDIR /app
 COPY --chown=ioc:ioc p1/ ./p1/
 COPY --chown=ioc:ioc p2/ ./p2/
+COPY --chown=ioc:ioc p3/ ./p3/
 
 USER ioc
 VOLUME ["/data"]
 EXPOSE 8000
 
-# Default job: the Part 1 server + watcher. The compose "api" service runs the
-# Part 2 server (server:app in p2) from the same image instead.
+# Default job: the Part 1 server + watcher. The compose "api" service (what
+# `make up` starts) runs the full server (app:app in p3) instead.
 CMD ["uvicorn", "serve:app", "--app-dir", "p1", "--host", "0.0.0.0", "--port", "8000"]

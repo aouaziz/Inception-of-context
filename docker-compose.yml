@@ -1,22 +1,75 @@
-# Part 1 services. One image, one shared data volume.
+# Inception-of-Context services. One image for our code (`ioc`), plus Ollama.
 #
-#   page   the combined server + watcher + Overview page, http://localhost:8000
-#          (startup reconcile, live file events, 45s periodic reconcile)
+#   api    THE server: Part 1 (startup reconcile, watcher, 45 s safety loop)
+#          + Part 2 (Architect API, dashboard) + Part 3 (patch loop),
+#          http://localhost:8000
+#   ollama the local LLM, reachable only from api (http://ollama:11434)
+#   page   Part 1 alone (server + watcher + Overview page), for `make up-p1`
 #   index  one-shot: build or update the index
-#   search one-shot: ask a question
+#   search one-shot: Part 1 search, no LLM
+#
+# `api` and `page` use the same port and the same Chroma folder: run one or the
+# other, never both (two processes = two Chroma clients on one folder).
 #
 # Why "target": the demo app lives in ./target, so the index never contains
-# this repo itself. The repo is mounted read-only: the indexer reads it and
-# never changes it.
+# this repo itself. Only `api` mounts it read-write: the Part 3 patch loop
+# writes there. Every other service mounts it read-only.
 #
-# Why a named volume for /data: the folder belongs to the image user, so there
-# are no host-UID permission errors anymore, and the index still survives
-# `docker compose down` (use `down -v` to delete it).
+# Why build args UID/GID: the container user gets YOUR user id (the Makefile
+# passes `id -u` / `id -g`), so files written in ./target belong to you.
+#
+# Why a named volume for /data: the index survives `docker compose down`
+# (use `down -v` to delete it), and it is never inside the repo.
+
+x-ioc: &ioc
+  image: ioc
+  build:
+    context: .
+    args:
+      UID: ${UID:-1000}
+      GID: ${GID:-1000}
 
 services:
+  api:
+    <<: *ioc
+    command: ["uvicorn", "app:app", "--app-dir", "p3", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma_data:/data
+      - ./target:/repo
+    environment:
+      PYTHONPATH: /app/p1:/app/p2
+      IOC_EMBED_BACKEND: onnx
+      IOC_TARGET: /repo
+      IOC_DATA_DIR: /data
+      IOC_WATCH_MODE: ${IOC_WATCH_MODE:-auto}
+      IOC_OLLAMA_URL: http://ollama:11434
+      IOC_LLM_MODEL: qwen2.5:3b
+      IOC_CODER_MODEL: qwen2.5-coder:3b
+    depends_on:
+      - ollama
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/status')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # The local LLMs. The weights (qwen2.5:3b and qwen2.5-coder:3b, about 1.9 GB
+  # each) are pulled once by
+  # `make up` / `make model` into the named volume `ollama_models`, never into
+  # the repo. No port on the host: only the api container talks to it.
+  ollama:
+    image: ollama/ollama:0.40.21
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m  # keep the model in RAM between questions
+    restart: unless-stopped
+
   page:
-    build: .
-    image: ioc-part1
+    <<: *ioc
     command: ["uvicorn", "serve:app", "--app-dir", "p1", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "8000:8000"
@@ -29,51 +82,9 @@ services:
       IOC_DATA_DIR: /data
       IOC_WATCH_MODE: ${IOC_WATCH_MODE:-auto}
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/status')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-
-  # Part 2: the same server + watcher as "page", plus the Architect API routes.
-  # It replaces "page" (same port, same volume): never run both, because two
-  # processes would each open their own Chroma client on the same folder.
-  api:
-    build: .
-    image: ioc-part1
-    command: ["uvicorn", "server:app", "--app-dir", "p2", "--host", "0.0.0.0", "--port", "8000"]
-    ports:
-      - "8000:8000"
-    volumes:
-      - chroma_data:/data
-      - ./target:/repo:ro
-    environment:
-      PYTHONPATH: /app/p1
-      IOC_EMBED_BACKEND: onnx
-      IOC_TARGET: /repo
-      IOC_DATA_DIR: /data
-      IOC_WATCH_MODE: ${IOC_WATCH_MODE:-auto}
-      IOC_OLLAMA_URL: http://ollama:11434
-      IOC_LLM_MODEL: qwen2.5:3b
-    depends_on:
-      - ollama
-    restart: unless-stopped
-
-  # Part 2: the local LLM. The weights (qwen2.5:3b, about 1.9 GB) are pulled
-  # once with `make model` into the named volume `ollama_models`, never into
-  # the repo. No port on the host: only the api container talks to it, over the
-  # compose network (http://ollama:11434).
-  ollama:
-    image: ollama/ollama:0.40.21
-    volumes:
-      - ollama_models:/root/.ollama
-    environment:
-      OLLAMA_KEEP_ALIVE: 30m  # keep the model in RAM between questions
-    restart: unless-stopped
 
   index:
-    build: .
-    image: ioc-part1
+    <<: *ioc
     volumes:
       - chroma_data:/data
       - ./target:/repo:ro
@@ -82,8 +93,7 @@ services:
       IOC_DATA_DIR: /data
 
   search:
-    build: .
-    image: ioc-part1
+    <<: *ioc
     volumes:
       - chroma_data:/data
       - ./target:/repo:ro

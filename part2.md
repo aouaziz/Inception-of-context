@@ -6,6 +6,10 @@ tested** (the real commands and outputs). Use it to make the cheat sheet.
 
 Status: all steps done (0 to 6), plus Makefile and README.
 
+Since Part 3: `make up` runs `uvicorn app:app --app-dir p3`. `p3/app.py`
+imports this Part 2 server and adds `POST /patch`; everything below still
+works the same way. `/llm` also reports the coder model. See `p3/part3.md`.
+
 ---
 
 ## The big picture in 6 lines
@@ -73,13 +77,13 @@ the process, shared with the watcher."
 | `p2/requirements.txt` | `rank_bm25` (only new package) |
 | `Dockerfile` | rewritten in two stages: installs both requirements files, copies `p1/` and `p2/` (see "The Docker image") |
 | `docker-compose.yml` | new services `api` (Part 2 server) and `ollama` (the LLM), new volume `ollama_models` |
-| `Makefile` | new Part 2 targets: `model`, `up-p2`, `ask`, `context`, `logs-p2`, `local-serve-p2` |
+| `Makefile` | `make up` = the whole system; new targets `up-p1`, `model`, `ask`, `context`, `local-serve-p2` |
 | `README.md` | a Part 2 section: run, dashboard, API, how an answer is made |
 | `.gitignore` | model weights, model caches, Chroma folders |
 
 Changes outside `p2/`: `Dockerfile` (rewritten, two stages), `docker-compose.yml`,
 `Makefile`, `README.md`, `.gitignore`, `.dockerignore`. No Part 1 Python file
-changed except the 3 bug fixes.
+changed except the bug fixes (3 at Step 0, plus the delete counter).
 
 The `api` service uses the same port (8000) and the same `chroma_data` volume
 as `page`. **Never run both:** that would be two Chroma clients on one folder.
@@ -706,11 +710,11 @@ New Makefile targets (all listed by `make help`):
 
 | Target | Does |
 |---|---|
+| `make up` | stops `page`, runs `make model`, builds and starts `api`: the whole system |
+| `make up-p1` | Part 1 alone: stops `api`, starts `page` |
 | `make model` | starts `ollama`, pulls `qwen2.5:3b` only if it is not in the volume yet |
-| `make up-p2` | stops `page` (same port, same Chroma folder), starts `ollama` + `api` |
 | `make ask Q="..." K=5` | `p2/cli.py ask` inside the api container: answer + ranked sources |
 | `make context Q="..." K=5` | `p2/cli.py context`: ranked chunks only, no LLM |
-| `make logs-p2` | follows the api log |
 | `make local-serve-p2` | the same server without Docker (Ollama on localhost) |
 
 Two small changes to existing Makefile lines: the `make help` pattern now allows
@@ -773,7 +777,7 @@ rebuilds.
    `COPY --from=build /venv`, the model folder, and **our code last**.
 
 `LABEL project=inception-of-context` on the final image lets `make build` and
-`make up-p2` run `docker image prune -f --filter label=project=inception-of-context`:
+`make up` run `docker image prune -f --filter label=project=inception-of-context`:
 old untagged images of **this project only** are deleted after each build,
 never another project's.
 
@@ -786,7 +790,7 @@ old untagged images     16 (about 770 MB each) deleted
 ```
 
 ```
-$ docker run --rm --network none ioc-part1 python -c "...get_embedder().encode(['hello'])..."
+$ docker run --rm --network none ioc python -c "...get_embedder().encode(['hello'])..."
 chromadb/onnx-all-MiniLM-L6-v2 384 numbers           <- the model loads with no network
 kubernetes installed: False | pip installed: False
 model files: ['onnx']                                <- no archive
@@ -808,6 +812,61 @@ rebuilt.
 **Defense line:** "Slow things first, code last: a code change only rebuilds
 the last layer. Two stages: the final image gets the installed packages and the
 model, not the tools that installed them or the archive the model came in."
+
+---
+
+## Getting ready for Part 3: `make up`, write access, user ids
+
+Three changes after checking the subject PDF:
+
+**1. `make up` starts the whole system.** A peer types `make up` and gets
+everything: it stops `page`, runs `make model` (pulls qwen2.5:3b only the first
+time), builds the image and starts `api` + `ollama`. `make up-p1` still starts
+Part 1 alone. `make down` stops everything; the volumes stay. (`up-p2` and
+`logs-p2` are gone: `up` and `logs` do their job.)
+
+**2. The server can write in `./target`.** Part 3 applies patches there. Only
+the `api` service mounts it read-write; `page`, `index` and `search` keep `:ro`.
+
+**3. The container user owns what it writes.** A file the server creates in
+`./target` must belong to you on the host, or you cannot edit or delete it. The
+Dockerfile takes `UID`/`GID` build args (`groupadd -o -g $GID`, `useradd -o -u
+$UID`) and the Makefile picks them:
+
+| Docker mode | How the Makefile knows | UID/GID | Why |
+|---|---|---|---|
+| normal (rootful) | default | `id -u` / `id -g` | the container user has your id, so files are yours |
+| rootless (this school machine) | `docker info` lists `rootless` | `0` / `0` | in rootless mode container root **is** your host user (no extra rights on the host); any other id inside maps to an unrelated host id |
+
+Found by testing: with uid 4736 inside, the write failed (`Permission denied`)
+because rootless Docker mapped it to a different host id; inside the container
+your files showed as owner `0`. With 0 inside:
+
+```
+-- container writes into target/:
+-rw-r--r-- 1 4736 4219 8 Dec 13 17:31 target/zz_write_probe.txt     <- yours on the host
+host user can delete it: ok
+-- Part 1 still read-only:
+touch: cannot touch '/repo/x': Read-only file system
+```
+
+The image is now called `ioc` (it holds every part), not `ioc-part1`. The
+existing index volume was kept: its owner was changed with one `chown`, no data
+was deleted.
+
+Also: the Files tab gutter now shows a `▶` before each chunk name, like the
+subject's screenshot.
+
+**A fourth Part 1 fix (`p1/index.py`).** When a file was deleted, the live feed
+said `-0 chunks` although its rows really were removed: the removal loop
+called `store.delete_path(rel)` but threw away the number it returns. Now it
+adds it to `chunks_deleted`. Deleting a file with two functions shows:
+
+```
+{"action": "deleted", "path": "0 changed, 1 removed", "written": 0, "deleted": 2}
+```
+
+The Step 0 tests still pass on the new code.
 
 ---
 
@@ -848,9 +907,12 @@ model, not the tools that installed them or the archive the model came in."
   included, and FastAPI uses the first match.
 - **Why escape everything in the page?** Indexed code contains `<` and `>`;
   without `esc()` a chunk could break the page or inject HTML.
+- **Why does the container run as uid 0 on this machine?** Rootless Docker:
+  container root is your own host user, with no extra rights on the host. On
+  normal Docker the Makefile uses your own id instead.
 - **Why two stages in the Dockerfile?** The final image gets what runs (the
   venv, the model, our code), not what was needed to install it (pip, the
   model archive). Code is copied last, so an edit rebuilds in about 2 s.
-- **Can I run `make up` and `make up-p2` together?** No: same port, and two
-  processes would each open a Chroma client on the same folder. `up-p2` stops
-  `page` first.
+- **Can I run `make up` and `make up-p1` together?** No: same port, and two
+  processes would each open a Chroma client on the same folder. Each one stops
+  the other first.

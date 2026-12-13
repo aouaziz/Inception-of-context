@@ -147,15 +147,17 @@ def index(
     if not dry_run and store is None:
         store = ChromaStore(data_path)
 
-    removed = 0
+    removed = chunks_deleted = 0
     for rel in sorted(manifest.paths() - set(present)):
         if not dry_run:
-            store.delete_path(rel)
+            # Count the rows too, so the report (and the live feed) shows how
+            # many chunks a deleted file took with it.
+            chunks_deleted += store.delete_path(rel)
         manifest.remove(rel)
         removed += 1
         logger.info("removed %s", rel)
 
-    indexed = unchanged = failed = chunks_written = chunks_deleted = 0
+    indexed = unchanged = failed = chunks_written = 0
     for entry in sorted(entries, key=lambda item: item.rel):
         if not rebuild and manifest.unchanged(
             entry.rel, entry.size, entry.mtime_ns, model_name

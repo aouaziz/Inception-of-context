@@ -25,3 +25,7 @@ models/
 # Chroma data anywhere, not only in data/
 chroma/
 *.sqlite3
+
+# Part 3: a patch is written to <file>.ioc.tmp, then renamed. The loop never
+# leaves one behind; this line is only a second lock.
+*.ioc.tmp
