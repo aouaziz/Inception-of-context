@@ -35,6 +35,42 @@ services:
       timeout: 5s
       retries: 3
 
+  # Part 2: the same server + watcher as "page", plus the Architect API routes.
+  # It replaces "page" (same port, same volume): never run both, because two
+  # processes would each open their own Chroma client on the same folder.
+  api:
+    build: .
+    image: ioc-part1
+    command: ["uvicorn", "server:app", "--app-dir", "p2", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    volumes:
+      - chroma_data:/data
+      - ./target:/repo:ro
+    environment:
+      PYTHONPATH: /app/p1
+      IOC_EMBED_BACKEND: onnx
+      IOC_TARGET: /repo
+      IOC_DATA_DIR: /data
+      IOC_WATCH_MODE: ${IOC_WATCH_MODE:-auto}
+      IOC_OLLAMA_URL: http://ollama:11434
+      IOC_LLM_MODEL: qwen2.5:3b
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  # Part 2: the local LLM. The weights (qwen2.5:3b, about 1.9 GB) are pulled
+  # once with `make model` into the named volume `ollama_models`, never into
+  # the repo. No port on the host: only the api container talks to it, over the
+  # compose network (http://ollama:11434).
+  ollama:
+    image: ollama/ollama:0.40.21
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m  # keep the model in RAM between questions
+    restart: unless-stopped
+
   index:
     build: .
     image: ioc-part1
@@ -57,3 +93,4 @@ services:
 
 volumes:
   chroma_data:
+  ollama_models:

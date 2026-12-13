@@ -142,16 +142,18 @@ def index(
     )
     present = {entry.rel: entry for entry in entries}
 
+    # The store must exist before the removal loop, or a deleted file's rows
+    # would be forgotten by the manifest but stay in the database for good.
+    if not dry_run and store is None:
+        store = ChromaStore(data_path)
+
     removed = 0
     for rel in sorted(manifest.paths() - set(present)):
-        if store is not None and not dry_run:
+        if not dry_run:
             store.delete_path(rel)
         manifest.remove(rel)
         removed += 1
         logger.info("removed %s", rel)
-
-    if not dry_run and store is None:
-        store = ChromaStore(data_path)
 
     indexed = unchanged = failed = chunks_written = chunks_deleted = 0
     for entry in sorted(entries, key=lambda item: item.rel):
@@ -164,7 +166,14 @@ def index(
             indexed += 1
             continue
 
-        pieces = chunk.chunk_file(entry.rel, entry.path, max_chars=max_chars)
+        try:
+            pieces = chunk.chunk_file(entry.rel, entry.path, max_chars=max_chars)
+        except OSError as exc:
+            # Deleted or made unreadable between scan and read. Old rows stay;
+            # the next run sees the file gone and removes them.
+            logger.error("cannot read %s: %s", entry.rel, exc)
+            failed += 1
+            continue
         # Chunk-level diff: compare content hashes instead of deleting the
         # whole file and re-embedding it. Unchanged chunks are only re-embedded
         # never; their line numbers are refreshed without touching the vectors.

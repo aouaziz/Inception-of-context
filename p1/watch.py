@@ -136,7 +136,7 @@ class Watcher:
             logger.info("watchdog is not installed; using polling")
             return None
 
-        root, data_dir = self.root, self.excludes
+        root, excludes = self.root, self.excludes
 
         class Handler(FileSystemEventHandler):
             def on_any_event(self, event) -> None:
@@ -148,7 +148,7 @@ class Watcher:
                         continue
                     # Same rules as the scanner. This is the line that keeps the
                     # Chroma folder out of the index.
-                    ok, _reason = scan.is_indexable(raw, root, exclude_paths=[data_dir])
+                    ok, _reason = scan.is_indexable(raw, root, exclude_paths=excludes)
                     if ok:
                         changes.put(raw)
                         return

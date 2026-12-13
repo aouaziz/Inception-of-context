@@ -1,0 +1,7 @@
+# Part 2 dependencies, on top of p1/requirements.txt.
+#
+# BM25 keyword scoring, used to re-rank the vector results of /context.
+# Pure Python (it only needs numpy, which chromadb already brings).
+rank_bm25>=0.2.2
+#
+# Ollama is reached with urllib from the standard library: no client package.

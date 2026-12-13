@@ -11,3 +11,17 @@ venv/
 
 # Local settings
 .env
+
+# Part 2: LLM weights and model caches. They live in the Docker volume
+# `ollama_models`; these lines stop a local copy from ever being committed.
+.ollama/
+ollama/
+ollama_models/
+models/
+*.gguf
+*.safetensors
+*.bin
+.cache/
+# Chroma data anywhere, not only in data/
+chroma/
+*.sqlite3

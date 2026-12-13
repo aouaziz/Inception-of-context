@@ -127,7 +127,10 @@ def reconcile_loop() -> None:
     """Safety net: catch anything the events missed (e.g. polling blind spots)."""
     while True:
         time.sleep(RECONCILE_SEC)
-        run_reconcile("reconcile")
+        try:
+            run_reconcile("reconcile")
+        except Exception as exc:  # one bad pass must not end the safety net
+            publish_event("error", f"reconcile failed: {exc}")
 
 
 @asynccontextmanager

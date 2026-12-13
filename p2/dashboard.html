@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IoC Dashboard</title>
+<!--
+  Part 2, Step 6: the dashboard. One static file, no framework, no CDN (the
+  project must work offline). Four tabs, each one only calls the JSON routes:
+
+    Overview          /status /llm /files /events   (the Part 1 page, as a tab)
+    Ask & Retrieve    POST /context, POST /ask
+    ChromaDB Explorer GET /chunks?offset=&limit=
+    Files             GET /files, GET /file?path=   (chunk boundaries in the gutter)
+-->
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #677085;
+  --line: #e1e4ea; --accent: #2f6fdf; --accent-soft: #e6eefc;
+  --ok: #1f8a4c; --warn: #b4570b; --bad: #c0392b;
+  --chunk-a: #7aa7f0; --chunk-b: #f0b45a; --code-bg: #fbfbfc;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161b; --panel: #1c1f26; --text: #e4e7ee; --muted: #9098ab;
+    --line: #2c313b; --accent: #6b9cf5; --accent-soft: #23304a;
+    --ok: #4cc283; --warn: #f0a050; --bad: #ef6b5b;
+    --chunk-a: #4f7fd0; --chunk-b: #c98e35; --code-bg: #171a20;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+code, pre, .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; }
+header { padding: 16px 20px 0; max-width: 1200px; margin: 0 auto; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+#meta { color: var(--muted); font-size: 13px; }
+nav { display: flex; gap: 4px; margin-top: 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px;
+             color: var(--muted); font: inherit; cursor: pointer; }
+nav button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px 20px 40px; }
+section { display: none; } section.on { display: block; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+tr.click { cursor: pointer; } tr.click:hover { background: var(--accent-soft); }
+button.btn { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; }
+button.btn.alt { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+button.btn:disabled { opacity: .5; cursor: wait; }
+textarea, select, input { font: inherit; color: var(--text); background: var(--panel);
+                          border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+textarea { width: 100%; min-height: 70px; resize: vertical; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.muted { color: var(--muted); } .small { font-size: 13px; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600;
+         background: var(--accent-soft); color: var(--accent); }
+.badge.llm { color: var(--ok); } .badge.guard { color: var(--bad); } .badge.facts { color: var(--warn); }
+#feed { max-height: 260px; overflow: auto; }
+#feed div { padding: 2px 0; border-bottom: 1px dashed var(--line); }
+.answer { white-space: pre-wrap; }
+.answer code { background: var(--accent-soft); padding: 0 4px; border-radius: 4px; }
+.source { border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; overflow: hidden; }
+.source summary { padding: 8px 10px; cursor: pointer; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.source pre { margin: 0; padding: 10px; background: var(--code-bg); border-top: 1px solid var(--line); overflow-x: auto; }
+.rank { font-weight: 700; min-width: 22px; }
+.bar { width: 90px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+a { color: var(--accent); cursor: pointer; }
+.files { display: grid; grid-template-columns: 260px 1fr; gap: 14px; }
+@media (max-width: 760px) { .files { grid-template-columns: 1fr; } }
+#filelist div { padding: 4px 8px; border-radius: 4px; cursor: pointer; word-break: break-all; }
+#filelist div:hover, #filelist div.on { background: var(--accent-soft); }
+.code { overflow-x: auto; background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px; }
+.code table td { border: 0; padding: 0 8px; white-space: pre; }
+.code td.num { color: var(--muted); text-align: right; user-select: none; width: 1%; }
+.code td.gut { width: 170px; min-width: 170px; max-width: 170px; padding: 0 6px; border-left: 4px solid transparent;
+               font-size: 11px; color: var(--muted); font-family: system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; }
+.code td.gut.a { border-left-color: var(--chunk-a); }
+.code td.gut.b { border-left-color: var(--chunk-b); }
+.code td.gut.start { border-top: 1px solid var(--muted); font-weight: 600; color: var(--text); }
+.code tr.hl td { background: var(--accent-soft); }
+.err { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Inception-of-Context</h1>
+  <div id="meta">Loading...</div>
+  <nav id="tabs">
+    <button data-tab="overview">Overview</button>
+    <button data-tab="ask">Ask &amp; Retrieve</button>
+    <button data-tab="explorer">ChromaDB Explorer</button>
+    <button data-tab="files">Files</button>
+  </nav>
+</header>
+
+<main>
+  <!-- Overview: the Part 1 page as a tab -->
+  <section id="overview">
+    <div class="panel">
+      <table><thead><tr><th>File</th><th>Chunks</th></tr></thead><tbody id="ov-files"></tbody></table>
+    </div>
+    <div class="panel">
+      <strong>Live activity feed</strong>
+      <div id="feed" class="mono small"></div>
+    </div>
+  </section>
+
+  <!-- Ask & Retrieve -->
+  <section id="ask">
+    <div class="panel">
+      <textarea id="q" placeholder="Ask about the code, e.g. how are notes saved to disk?"></textarea>
+      <div class="row">
+        <label class="small muted">k
+          <select id="k"></select>
+        </label>
+        <button class="btn alt" id="btn-retrieve">Retrieve</button>
+        <button class="btn" id="btn-ask">Ask</button>
+        <span id="ask-status" class="small muted"></span>
+      </div>
+    </div>
+    <div class="panel" id="answer-panel" hidden>
+      <div class="row" style="margin-top:0"><strong>Answer</strong><span id="answer-meta"></span></div>
+      <div id="answer" class="answer" style="margin-top:8px"></div>
+      <div id="answer-facts" class="small muted" style="margin-top:8px"></div>
+    </div>
+    <div class="panel" id="sources-panel" hidden>
+      <strong>Ranked sources</strong>
+      <span class="small muted"> score = 0.7 × vector + 0.3 × BM25 · vrank = rank before BM25 re-ranking</span>
+      <div id="sources"></div>
+    </div>
+  </section>
+
+  <!-- ChromaDB Explorer -->
+  <section id="explorer">
+    <div class="panel">
+      <div class="row" style="margin-top:0">
+        <button class="btn alt" id="ex-prev">&larr; Prev</button>
+        <button class="btn alt" id="ex-next">Next &rarr;</button>
+        <label class="small muted">rows per page
+          <select id="ex-limit"><option>25</option><option selected>50</option><option>100</option></select>
+        </label>
+        <span id="ex-info" class="small muted"></span>
+      </div>
+    </div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>#</th><th>id</th><th>kind</th><th>lines</th><th>first line</th></tr></thead>
+        <tbody id="ex-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Files -->
+  <section id="files">
+    <div class="files">
+      <div class="panel" id="filelist"></div>
+      <div>
+        <div class="panel" id="file-head">Pick a file. The gutter shows each chunk: a colour band per chunk, its name on its first line.</div>
+        <div class="code" id="file-code" hidden></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+// ---------- small helpers ----------
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function getJSON(url, body) {
+  const opts = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+  return data;
+}
+
+// Text with `code` in backticks -> escaped HTML with <code>.
+const richText = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+
+// ---------- tabs (the tab is kept in the URL hash) ----------
+function showTab(name) {
+  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  document.querySelectorAll("main section").forEach((s) => s.classList.toggle("on", s.id === name));
+  if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+  if (name === "explorer" && !explorer.loaded) loadChunks();
+  if (name === "files") loadFileList();
+}
+$("tabs").addEventListener("click", (e) => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); });
+
+// ---------- header + Overview ----------
+async function refreshOverview() {
+  try {
+    const [s, l, files] = await Promise.all([getJSON("/status"), getJSON("/llm"), getJSON("/files")]);
+    const llm = l.reachable ? (l.model_pulled ? `${l.model} ready` : `${l.model} not pulled (make model)`) : "ollama not reachable";
+    $("meta").textContent = `${s.chunks} chunks · ${s.files} files · target ${s.target_path} · embed ${s.embed_model} · llm ${llm} · watch ${s.watch_mode}`;
+    $("ov-files").innerHTML = files.map((f) =>
+      `<tr class="click" data-path="${esc(f.path)}"><td><code>${esc(f.path)}</code></td><td>${f.chunks}</td></tr>`).join("");
+  } catch (err) {
+    $("meta").innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+}
+$("ov-files").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-path]");
+  if (tr) openFile(tr.dataset.path);
+});
+
+const feed = new EventSource("/events");
+feed.onmessage = (e) => {
+  const d = JSON.parse(e.data);
+  const line = document.createElement("div");
+  line.textContent = `[${d.time}] ${d.action}: ${d.path} (+${d.written} / -${d.deleted} chunks)`;
+  $("feed").prepend(line);
+  refreshOverview();
+  explorer.loaded = false;           // the index changed: reload on next visit
+  if (currentFile) openFile(currentFile, null, true);
+};
+
+// ---------- Ask & Retrieve ----------
+for (let k = 1; k <= 10; k++) $("k").add(new Option(k, k, k === 5, k === 5));
+
+async function runQuery(kind) {
+  const question = $("q").value.trim();
+  if (!question) return;
+  const k = Number($("k").value);
+  $("btn-ask").disabled = $("btn-retrieve").disabled = true;
+  $("ask-status").textContent = kind === "ask" ? "Asking the local model..." : "Retrieving...";
+  try {
+    if (kind === "ask") {
+      const r = await getJSON("/ask", { question, k });
+      showAnswer(r);
+      showSources(r.sources);
+    } else {
+      const r = await getJSON("/context", { intent: question, k });
+      $("answer-panel").hidden = true;
+      showSources(r.results);
+    }
+    $("ask-status").textContent = "";
+  } catch (err) {
+    $("ask-status").innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  } finally {
+    $("btn-ask").disabled = $("btn-retrieve").disabled = false;
+  }
+}
+$("btn-retrieve").onclick = () => runQuery("retrieve");
+$("btn-ask").onclick = () => runQuery("ask");
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) runQuery("ask"); });
+
+function showAnswer(r) {
+  const cls = { "llm": "llm", "guard": "guard", "symbol-facts": "facts" }[r.answered_by] || "";
+  $("answer-meta").innerHTML = `<span class="badge ${cls}">${esc(r.answered_by)}</span> <span class="small muted">${esc(r.model)} · ${r.seconds}s</span>`;
+  $("answer").innerHTML = richText(r.answer);
+  const notes = [];
+  if (r.answered_by === "llm" && r.facts.length) notes.push("Facts given to the model: " + r.facts.map(richText).join(" "));
+  if (r.unverified.length) notes.push("Not in the index: " + r.unverified.map((w) => `<code>${esc(w)}</code>`).join(", "));
+  $("answer-facts").innerHTML = notes.join("<br>");
+  $("answer-panel").hidden = false;
+}
+
+function showSources(rows) {
+  $("sources").innerHTML = rows.length ? rows.map((s) => `
+    <details class="source">
+      <summary>
+        <span class="rank">${s.rank}</span>
+        <span class="bar" title="score ${s.score}"><i style="width:${Math.max(0, Math.min(1, s.score)) * 100}%"></i></span>
+        <span class="mono small">${s.score.toFixed(3)}</span>
+        <span class="small muted">vec ${s.vector_score.toFixed(3)} · bm25 ${s.bm25_score.toFixed(3)} · vrank ${s.vector_rank}</span>
+        <a class="mono small" data-path="${esc(s.path)}" data-line="${s.start_line}">${esc(s.path)}:${s.start_line}-${s.end_line}</a>
+        <span class="small"><code>${esc(s.name)}</code> <span class="muted">${esc(s.kind)}</span></span>
+      </summary>
+      <pre>${esc(s.text)}</pre>
+    </details>`).join("") : `<p class="muted">No chunk found.</p>`;
+  $("sources-panel").hidden = false;
+}
+$("sources").addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-path]");
+  if (a) { e.preventDefault(); openFile(a.dataset.path, Number(a.dataset.line)); }
+});
+
+// ---------- ChromaDB Explorer ----------
+const explorer = { offset: 0, total: 0, loaded: false };
+
+async function loadChunks() {
+  const limit = Number($("ex-limit").value);
+  try {
+    const page = await getJSON(`/chunks?offset=${explorer.offset}&limit=${limit}`);
+    explorer.total = page.total;
+    explorer.loaded = true;
+    const last = Math.min(page.offset + page.items.length, page.total);
+    $("ex-info").textContent = `rows ${page.items.length ? page.offset + 1 : 0}-${last} of ${page.total} · collection "ioc"`;
+    $("ex-prev").disabled = page.offset === 0;
+    $("ex-next").disabled = last >= page.total;
+    $("ex-rows").innerHTML = page.items.map((c, i) => {
+      const first = (c.text.split("\n").find((l) => l.trim()) || "").trim().slice(0, 80);
+      return `<tr class="click" data-i="${i}">
+          <td class="muted">${page.offset + i + 1}</td><td><code>${esc(c.id)}</code></td>
+          <td>${esc(c.kind)}</td><td style="white-space:nowrap">${c.start_line}-${c.end_line}</td><td class="mono small muted">${esc(first)}</td></tr>
+        <tr hidden><td></td><td colspan="4">
+          <div class="small muted">path <code>${esc(c.path)}</code> · name <code>${esc(c.name)}</code> · sha256 <code>${esc((c.hash || "").slice(0, 16))}…</code></div>
+          <pre class="code" style="padding:8px;margin:6px 0 0">${esc(c.text)}</pre></td></tr>`;
+    }).join("");
+  } catch (err) {
+    $("ex-info").innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+}
+$("ex-rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr[data-i]");
+  if (tr) tr.nextElementSibling.hidden = !tr.nextElementSibling.hidden;
+});
+$("ex-prev").onclick = () => { explorer.offset = Math.max(0, explorer.offset - Number($("ex-limit").value)); loadChunks(); };
+$("ex-next").onclick = () => { explorer.offset += Number($("ex-limit").value); loadChunks(); };
+$("ex-limit").onchange = () => { explorer.offset = 0; loadChunks(); };
+
+// ---------- Files ----------
+let currentFile = null;
+
+async function loadFileList() {
+  const files = await getJSON("/files");
+  $("filelist").innerHTML = files.map((f) =>
+    `<div class="mono small ${f.path === currentFile ? "on" : ""}" data-path="${esc(f.path)}">${esc(f.path)} <span class="muted">(${f.chunks})</span></div>`).join("");
+}
+$("filelist").addEventListener("click", (e) => {
+  const div = e.target.closest("div[data-path]");
+  if (div) openFile(div.dataset.path);
+});
+
+// Draw the file with line numbers; the gutter shows which chunk owns each line.
+async function openFile(path, line, quiet) {
+  currentFile = path;
+  if (!quiet) showTab("files");
+  let f;
+  try {
+    f = await getJSON(`/file?path=${encodeURIComponent(path)}`);
+  } catch (err) {
+    $("file-head").innerHTML = `<span class="err">${esc(err.message)}</span>`;
+    $("file-code").hidden = true;
+    return;
+  }
+  const owner = [];                       // owner[lineNumber] = chunk index
+  f.chunks.forEach((c, i) => { for (let n = c.start_line; n <= c.end_line; n++) owner[n] = i; });
+  const lines = f.content.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const rows = lines.map((text, idx) => {
+    const n = idx + 1, i = owner[n];
+    // No owner = a blank line between chunks: empty gutter.
+    let gut = `<td class="gut"></td>`;
+    if (i !== undefined) {
+      const c = f.chunks[i], start = c.start_line === n;
+      gut = `<td class="gut ${i % 2 ? "b" : "a"}${start ? " start" : ""}" title="${esc(c.id)} · ${esc(c.kind)} · lines ${c.start_line}-${c.end_line}">${start ? esc(c.name) : ""}</td>`;
+    }
+    return `<tr id="L${n}"${line && n === line ? ' class="hl"' : ""}><td class="num mono">${n}</td>${gut}<td class="mono">${esc(text)}</td></tr>`;
+  }).join("");
+  $("file-head").innerHTML = `<code>${esc(f.path)}</code> <span class="muted small">· ${f.lines} lines · ${f.chunks.length} chunks</span>`;
+  $("file-code").innerHTML = `<table>${rows}</table>`;
+  $("file-code").hidden = false;
+  loadFileList();
+  if (line) document.getElementById("L" + line)?.scrollIntoView({ block: "center" });
+}
+
+// ---------- start ----------
+refreshOverview();
+const TABS = ["overview", "ask", "explorer", "files"];
+const start = location.hash.slice(1);
+showTab(TABS.includes(start) ? start : "overview");
+</script>
+</body>
+</html>
