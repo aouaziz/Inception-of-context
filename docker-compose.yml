@@ -1,39 +1,36 @@
-# Part 1 services. One image, four services, one data volume.
+# Part 1 services. One image, one shared data volume.
 #
-#   page   the Overview page, always up, http://localhost:8000
+#   page   the combined server + watcher + Overview page, http://localhost:8000
+#          (startup reconcile, live file events, 45s periodic reconcile)
 #   index  one-shot: build or update the index
 #   search one-shot: ask a question
-#   watch  long-running: re-index when a file changes (profile "watch")
 #
-# Why one file and not one per part: all part 1 jobs use the same image and the
-# same data folder. A part gets its own Dockerfile only when its packages differ
-# (part 2 will add an LLM runtime).
+# Why "target": the demo app lives in ./target, so the index never contains
+# this repo itself. The repo is mounted read-only: the indexer reads it and
+# never changes it.
 #
-# Why "user": the host folder ./data belongs to your account. A container user
-# with another id cannot write there. make passes your ids in IOC_UID/IOC_GID;
-# without them the image user (1000) is used.
-
-x-user: &user "${IOC_UID:-1000}:${IOC_GID:-1000}"
+# Why a named volume for /data: the folder belongs to the image user, so there
+# are no host-UID permission errors anymore, and the index still survives
+# `docker compose down` (use `down -v` to delete it).
 
 services:
   page:
     build: .
     image: ioc-part1
-    user: *user
-    command:
-      ["python", "p1/serve.py", "--data-dir", "/data", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "serve:app", "--app-dir", "p1", "--host", "0.0.0.0", "--port", "8000"]
     ports:
       - "8000:8000"
     volumes:
-      # The index lives on the host, so it survives `docker compose down`.
-      - ./data:/data
-      # The repo is mounted read-only: the indexer reads it and never changes it.
-      - ./:/repo:ro
+      - chroma_data:/data
+      - ./target:/repo:ro
     environment:
       IOC_EMBED_BACKEND: onnx
+      IOC_TARGET: /repo
+      IOC_DATA_DIR: /data
+      IOC_WATCH_MODE: ${IOC_WATCH_MODE:-auto}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/status.json')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/status')"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -41,33 +38,22 @@ services:
   index:
     build: .
     image: ioc-part1
-    user: *user
     volumes:
-      - ./data:/data
-      - ./:/repo:ro
+      - chroma_data:/data
+      - ./target:/repo:ro
     environment:
       IOC_EMBED_BACKEND: onnx
+      IOC_DATA_DIR: /data
 
   search:
     build: .
     image: ioc-part1
-    user: *user
     volumes:
-      - ./data:/data
-      - ./:/repo:ro
+      - chroma_data:/data
+      - ./target:/repo:ro
     environment:
       IOC_EMBED_BACKEND: onnx
+      IOC_DATA_DIR: /data
 
-  watch:
-    build: .
-    image: ioc-part1
-    user: *user
-    profiles: ["watch"]
-    command:
-      ["python", "p1/watch.py", "/repo", "--data-dir", "/data", "--exclude", "/repo/data"]
-    volumes:
-      - ./data:/data
-      - ./:/repo:ro
-    environment:
-      IOC_EMBED_BACKEND: onnx
-    restart: unless-stopped
+volumes:
+  chroma_data:

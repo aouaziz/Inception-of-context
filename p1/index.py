@@ -19,8 +19,10 @@ What it does, in order:
 2. Scan the target, with the data folder excluded (the database is never part of
    the index, and it is never watched).
 3. Files that left the tree: delete their rows, forget them.
-4. Files that are new or changed: chunk them, embed the chunks, delete the old
-   rows of that file, write the new rows, remember the new size and time.
+4. Files that are new or changed: chunk them and diff against the store at
+   chunk level (content hashes). New or changed chunks are embedded and
+   upserted; unchanged chunks keep their vectors, only their line numbers are
+   refreshed; chunks that no longer exist are deleted by id.
 5. Save the manifest.
 
 The same function is the only writer of the index. The watcher (``watch.py``)
@@ -163,19 +165,38 @@ def index(
             continue
 
         pieces = chunk.chunk_file(entry.rel, entry.path, max_chars=max_chars)
-        vectors = _read_vectors(embedder, pieces, entry.rel)
-        if vectors is None:
-            # Old rows stay as they are: a search may be out of date for one
-            # file, but it never returns half of it.
-            failed += 1
-            continue
+        # Chunk-level diff: compare content hashes instead of deleting the
+        # whole file and re-embedding it. Unchanged chunks are only re-embedded
+        # never; their line numbers are refreshed without touching the vectors.
+        existing = store.get_file_hashes(entry.rel)  # {chunk_id: sha256}
+        new_ids = {c.id for c in pieces}
 
-        chunks_deleted += store.delete_path(entry.rel)
-        store.upsert(pieces, vectors)
-        chunks_written += len(pieces)
+        removed_ids = [cid for cid in existing if cid not in new_ids]
+        to_embed = [c for c in pieces if existing.get(c.id) != c.hash]
+        unchanged_chunks = [c for c in pieces if existing.get(c.id) == c.hash]
+
+        if to_embed:
+            vectors = _read_vectors(embedder, to_embed, entry.rel)
+            if vectors is None:
+                # Old rows stay as they are: a search may be out of date for one
+                # file, but it never returns half of it.
+                failed += 1
+                continue
+            store.upsert(to_embed, vectors)
+            chunks_written += len(to_embed)
+
+        if unchanged_chunks:
+            store.update_metadata(unchanged_chunks)  # line numbers without re-embedding
+
+        if removed_ids:
+            chunks_deleted += store.delete_ids(removed_ids)
+
         manifest.set(entry.rel, entry.size, entry.mtime_ns, len(pieces), model_name)
         indexed += 1
-        logger.info("indexed %s (%d chunks)", entry.rel, len(pieces))
+        logger.info(
+            "indexed %s (%d new/changed, %d unchanged, %d removed chunks)",
+            entry.rel, len(to_embed), len(unchanged_chunks), len(removed_ids),
+        )
 
     if not dry_run:
         manifest.model = model_name

@@ -21,9 +21,11 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# chromadb brings onnxruntime and numpy with it, so one install line is enough.
-# No sentence-transformers here: that would pull PyTorch (about 2 GB).
-RUN pip install "chromadb>=1.0"
+# One install line: chromadb (which brings onnxruntime and numpy), fastapi,
+# uvicorn and watchdog. No sentence-transformers here: that would pull PyTorch
+# (about 2 GB).
+COPY p1/requirements.txt /tmp/requirements.txt
+RUN pip install -r /tmp/requirements.txt
 
 COPY p1/ ./p1/
 
@@ -46,5 +48,6 @@ RUN python -c "from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2 a
 VOLUME ["/data"]
 EXPOSE 8000
 
-# Default job: build or update the index of the mounted repo.
-CMD ["python", "p1/index.py", "/repo", "--data-dir", "/data"]
+# Default job: the combined server + watcher. It reconciles on startup, keeps
+# the index fresh with file events, and serves the Overview page.
+CMD ["uvicorn", "serve:app", "--app-dir", "p1", "--host", "0.0.0.0", "--port", "8000"]

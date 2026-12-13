@@ -57,6 +57,7 @@ def _metadata(chunk: Chunk) -> dict:
         "kind": chunk.kind,
         "start_line": int(chunk.start_line),
         "end_line": int(chunk.end_line),
+        "hash":chunk.hash
     }
 
 
@@ -92,6 +93,27 @@ class MemoryStore:
         for row_id in gone:
             del self.rows[row_id]
         return len(gone)
+
+    def get_file_hashes(self, rel: str) -> dict[str, str]:
+        return {
+            row_id: str(row["metadata"].get("hash", ""))
+            for row_id, row in self.rows.items()
+            if row["metadata"]["path"] == rel
+        }
+
+    def delete_ids(self, ids: Sequence[str]) -> int:
+        gone = 0
+        for row_id in ids:
+            if row_id in self.rows:
+                del self.rows[row_id]
+                gone += 1
+        return gone
+
+    def update_metadata(self, chunks: Sequence[Chunk]) -> None:
+        for chunk in chunks:
+            row = self.rows.get(chunk.id)
+            if row is not None:
+                row["metadata"] = _metadata(chunk)
 
     def count(self) -> int:
         return len(self.rows)
@@ -211,6 +233,29 @@ class ChromaStore:
             Match(row_id, text or "", dict(metadata or {}), float(distance))
             for row_id, text, metadata, distance in zip(ids, documents, metadatas, distances)
         ]
+        
+    def get_file_hashes(self, rel: str) -> dict[str, str]:
+        """The stored hash of every row of one file, keyed by row id."""
+        found = self._collection.get(where={"path": rel}, include=["metadatas"])
+        ids = found.get("ids") or []
+        metas = found.get("metadatas") or []
+        return {cid: str(meta.get("hash", "")) for cid, meta in zip(ids, metas)}
+
+    def delete_ids(self, ids: Sequence[str]) -> int:
+        """Delete exact rows by id; returns how many were removed."""
+        if not ids:
+            return 0
+        self._collection.delete(ids=list(ids))
+        return len(ids)
+
+    def update_metadata(self, chunks: Sequence[Chunk]) -> None:
+        """Refresh metadata (line numbers) without re-embedding the text."""
+        if not chunks:
+            return
+        self._collection.update(
+            ids=[c.id for c in chunks],
+            metadatas=[_metadata(c) for c in chunks],
+        )
 
 
 class Manifest:

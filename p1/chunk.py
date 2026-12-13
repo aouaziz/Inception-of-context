@@ -43,6 +43,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Iterator, NamedTuple, Sequence
+import hashlib
 
 # Soft limit for one piece, in characters. A function longer than this is cut
 # into parts. The value is tied to the embedding model (Step 3): it reads about
@@ -73,6 +74,7 @@ class Chunk(NamedTuple):
     start_line: int
     end_line: int
     text: str
+    hash: str
 
 
 # A range is "first line, last line, name, kind". Ranges are what we calculate
@@ -236,6 +238,9 @@ def _make_chunks(rel: str, lines: Sequence[str], pieces: list[Range], max_chars:
                     start_line=part_start,
                     end_line=part_end,
                     text=text,
+                    # Content hash of the body only: line numbers may move when
+                    # the text does not change, so the diff must not look at them.
+                    hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 )
             )
     return _with_ids(chunks)
